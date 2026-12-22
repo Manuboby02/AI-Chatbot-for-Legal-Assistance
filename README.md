@@ -1,96 +1,74 @@
-# 📄 PDF Chatbot with Gemini API
+# Indian Law Desk
 
-An intelligent PDF Question-Answering application built using **Streamlit**, **FAISS**, **Sentence Transformers**, and **Google Gemini API**.
+A Streamlit chatbot for researching the Constitution of India and the Bharatiya Nyaya Sanhita (BNS). Ask a question in English, inspect the matching passage, and open the government source at the cited page or section. The included library works offline after installation.
 
-This application allows users to upload a PDF and ask questions based on its content using a Retrieval-Augmented Generation (RAG) pipeline.
+## Run locally
 
----
+Use Python 3.11. From the repository root in PowerShell, run
 
-## 🚀 Features
-
-- Upload any PDF document  
-- Automatic text extraction and chunking  
-- Vector embeddings using `all-MiniLM-L6-v2`  
-- FAISS vector database for similarity search  
-- Context-aware answers using Gemini API  
-- Conversational memory support  
-
----
-
-## 🛠 Tech Stack
-
-- **Streamlit**
-- **FAISS**
-- **Sentence Transformers**
-- **Google Generative AI (Gemini 2.5 Flash)**
-- **PyPDF**
-- **NumPy**
-
----
-
-## ⚙️ Setup Instructions
-
-### 1️⃣ Clone the repository
-
-```bash
-git clone https://github.com/Manuboby02/PDF-Chat-Bot.git
-cd PDF-Chat-Bot
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-### 2️⃣ Create a virtual environment
+On macOS or Linux, use `.venv/bin/python` for the last two commands. Open the local URL Streamlit prints. Try “What does Article 21 protect?”, “Compare Articles 14 and 21”, or “What is the punishment for theft under BNS?”
 
-```bash
-python -m venv venv
-venv\Scripts\activate
+## Generate answers locally with Ollama
+
+Install and start [Ollama](https://ollama.com/download) on the computer running Streamlit. With the default model, download the weights once:
+
+```powershell
+ollama pull qwen2.5:3b
 ```
 
-### 3️⃣ Install dependencies
+Start the chatbot and select **Ollama (local)** in the sidebar (the default). Ask “What does Article 21 protect?” and open **Supporting quotation [1]** to check the answer against the excerpt. No API key is required. Once the model is installed, retrieval and generation can run offline.
 
-If you have a `requirements.txt` file:
+The app connects to the local Ollama service at `127.0.0.1:11434`. If the app cannot connect, launch Ollama or run `ollama serve`. To choose different local weights, run `ollama list`, set `$env:OLLAMA_MODEL = 'your-installed-model:tag'` before starting Streamlit, and restart the app. Use a local instruction model with structured-output support. The app displays source excerpts if generation fails or a citation fails validation. A matching quote helps you verify the model’s interpretation.
 
-```bash
-pip install -r requirements.txt
+## Answer modes
+
+- **Local source search** opens excerpts with page or section citations. Exact provision numbers take priority. Topic queries use BM25, provision headings and a small vocabulary for everyday terms such as “stolen”. You can restrict a search to either legal text.
+- **Gemini explanations** use retrieval-augmented generation. Set `GEMINI_API_KEY` or the original `GOOGLE_API_KEY` in the server environment before starting the app, then select **Gemini** in the sidebar. `GEMINI_MODEL` overrides the default `gemini-flash-latest` alias. The app calls the Gemini REST API. A reply must provide an in-range citation and a quotation found in the cited passage for every claim. These checks establish quotation accuracy. The reader still needs to assess the interpretation. An unavailable provider or invalid citation leaves the excerpts accessible.
+- **PDF search** indexes the selectable text of one uploaded document in memory. Citations use its filename and one-based PDF page. Changing the file or search scope starts a fresh conversation. Scanned documents require OCR before upload. The input limits are 12 MB, 500 pages and 3 million extracted characters.
+
+The app retains the most recent 20 turns in the current Streamlit session. It does not write chats or uploaded files to disk. In Gemini mode the question and selected excerpts go to Google, including excerpts from an uploaded PDF when that source is selected. Recognised follow-up questions also include the previous question and first source label.
+
+## Optional local semantic search
+
+For paraphrases, install Sentence Transformers in the same environment and supply a locally available English embedding model, such as a downloaded copy of `sentence-transformers/all-MiniLM-L6-v2`.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install "sentence-transformers>=5.2,<6"
+$env:LEGAL_EMBEDDING_MODEL = 'C:\models\all-MiniLM-L6-v2'
+.\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-Or install manually:
+The first search builds the public index in process memory. Semantic and keyword results are combined using reciprocal rank fusion. The model loads from local files only. The app continues with keyword retrieval if the model cannot be loaded.
 
-```bash
-pip install streamlit faiss-cpu sentence-transformers pypdf google-generativeai numpy
+## Legal sources and coverage
+
+| Collection | Edition and coverage |
+| --- | --- |
+| Constitution of India | English text from the Legislative Department edition dated 1 May 2026. Includes the preamble, numbered article lookups, schedules and appendices. Citations open the physical PDF page. [Official PDF](https://www.legislative.gov.in/static/uploads/2025/07/c9fe9c9b6840524844316f74bb1c556c.pdf) |
+| Bharatiya Nyaya Sanhita, 2023 | Sections 1–358 from the NCRB Sankalan reference, captured 22 December 2026. Each citation opens the numbered section. The publication includes editorial annotations. [NCRB section reference](https://www.ncrb.mha.gov.in/uploads/SankalanPortal/ChaptersBNS.html) |
+| BNS commencement | A summary of S.O. 850(E), dated 23 February 2024. The notification set 1 July 2024 for commencement with an exception for section 106(2). Verify later notifications separately. [Official notification, page 2](https://www.mha.gov.in/files/whats_new_documents/BhartiyaNyayaSanhita_24022024.pdf#page=2) |
+
+The library is a dated snapshot. Verify the original page for qualifications, amendment footnotes, omitted provisions and PDF extraction errors. Case law, later amendments, state-specific law, criminal procedure and legal advice on individual cases require additional sources or a qualified advocate.
+
+## Update the library
+
+`data/library.jsonl` is the shipped search corpus. To reproduce it, download the Constitution PDF and NCRB HTML linked above and run the following with the project environment active.
+
+```console
+python scripts/build_corpus.py path/to/constitution.pdf path/to/bns.html
+python -m unittest discover -s tests -v
 ```
 
-### 4️⃣ Set Environment Variable
+The builder checks the input hashes, validates expected headings and section numbers, and replaces the corpus after successful extraction. For a new edition, review the source URLs, hashes, page boundaries, article headings and notification in the builder. Update the dates in the sidebar and this README, rebuild, and restart the server to refresh the in-memory index.
 
-```bash
-setx GOOGLE_API_KEY "your_api_key_here"
-```
+## Verification
 
-Restart your terminal after setting the API key.
+The test suite covers exact and topical retrieval, citations, out-of-scope queries, commencement, provider failure, PDF ingestion and Streamlit chat interactions. Provider responses are mocked so the tests run offline.
 
----
-
-## ▶️ Run the Application
-
-```bash
-streamlit run app.py
-```
-
----
-
-## 🔐 Security Note
-
-The Google API key is loaded securely using environment variables and is not stored inside the repository.
-
----
-
-## 📌 Future Improvements
-
-- Improved chunking strategy  
-- Persistent vector storage  
-- Multi-PDF support  
-- Cloud deployment (Streamlit Cloud / AWS)  
-
----
-
-## 👨‍💻 Author
-
-Manu Boby
+Original PDF chatbot by Manu Boby.

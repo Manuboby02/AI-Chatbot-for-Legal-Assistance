@@ -1,123 +1,119 @@
-import streamlit as st
-import tempfile
+import hashlib
 import os
-import numpy as np
-import faiss
-from pypdf import PdfReader
-from sentence_transformers import SentenceTransformer
-import google.generativeai as genai
 
-# CONFIG 
-st.set_page_config(page_title="PDF Chatbot", page_icon="📄", layout="wide")
+import streamlit as st
 
-api_key = os.getenv("GOOGLE_API_KEY")
+from answers import answer, api_key, contextual_question, ollama_model
+from retrieval import SearchIndex, load_library, read_upload
 
-if not api_key:
-    st.error("API Key not found. Please set GOOGLE_API_KEY.")
-    st.stop()
+st.set_page_config(page_title="Indian Law Desk", page_icon="§", layout="centered")
 
-genai.configure(api_key=api_key)
-model = genai.GenerativeModel("gemini-2.5-flash")
+SCOPES = {"Legal library": "All", "Constitution of India": "Constitution",
+          "Bharatiya Nyaya Sanhita": "BNS", "Uploaded PDF": "Upload"}
 
-st.title("📄 PDF Chatbot with Gemini API")
-st.markdown("Upload a PDF and ask questions based on its content.")
 
-# LOAD EMBEDDING MODEL 
-if "embed_model" not in st.session_state:
-    st.session_state.embed_model = SentenceTransformer("all-MiniLM-L6-v2")
+@st.cache_resource
+def local_encoder(model):
+    try:
+        from sentence_transformers import SentenceTransformer
+        return SentenceTransformer(model, local_files_only=True, trust_remote_code=False)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return None
 
-if "index" not in st.session_state:
-    st.session_state.index = None
-    st.session_state.text_chunks = []
 
-if "chat_history" not in st.session_state:
-    st.session_state.chat_history = []
+@st.cache_resource
+def public_index(model):
+    return SearchIndex(load_library(), local_encoder(model) if model else None)
 
-#FILE UPLOAD
-uploaded_file = st.file_uploader("Upload a PDF", type="pdf")
 
-if uploaded_file and st.session_state.index is None:
+def render_reply(reply):
+    st.markdown(f"**{reply.message}**")
+    for claim in reply.claims:
+        st.text(f"{claim.statement} [{claim.source}]")
+        with st.expander(f"Supporting quotation [{claim.source}]"):
+            st.text(claim.quotation)
+    for i, p in enumerate(reply.sources, 1):
+        with st.expander(f"[{i}] {p.label}", expanded=(i == 1 and not reply.claims)):
+            st.text(p.text)
+            if p.url:
+                page = p.url.partition("#page=")[2]
+                label = f"Official PDF · page {page}" if page else "Open government source"
+                st.link_button(label, p.url)
 
-    with st.spinner("Processing PDF and building vector database..."):
-        with tempfile.NamedTemporaryFile(delete=False) as tmp:
-            tmp.write(uploaded_file.read())
-            file_path = tmp.name
 
-        reader = PdfReader(file_path)
-        text = ""
-        for page in reader.pages:
-            text += page.extract_text()
+with st.sidebar:
+    st.header("Sources")
+    scope = SCOPES[st.selectbox("Search in", list(SCOPES))]
+    upload = None
+    if scope == "Upload":
+        upload = st.file_uploader("Choose a searchable PDF", type=["pdf"], max_upload_size=12)
+        st.caption("Your document is searchable in this session only.")
+    else:
+        st.caption("Constitution edition of 1 May 2026 · BNS 2023, NCRB reference snapshot · February 2024 commencement notification.")
+    modes = ["Ollama (local)", "Source excerpts"]
+    if api_key():
+        modes.append("Gemini")
+    mode = st.radio("Answer mode", modes)
+    if mode == "Ollama (local)":
+        st.caption(f"Uses {ollama_model()} on the computer running this app.")
+    elif mode == "Gemini":
+        st.caption("Your question and retrieved text will be sent to Google.")
+    if st.button("Clear conversation", width="stretch"):
+        st.session_state.turns = []
 
-        # Chunking
-        chunk_size = 1000
-        chunks = [text[i:i+chunk_size] for i in range(0, len(text), chunk_size)]
+st.title("Indian Law Desk")
+st.write("Explore the Constitution of India and the Bharatiya Nyaya Sanhita with citations to the underlying text.")
+st.caption("General legal information. For advice about your circumstances, consult a qualified advocate. Check amendments and commencement notices for the date of the incident.")
 
-        embeddings = st.session_state.embed_model.encode(chunks)
+model = os.getenv("LEGAL_EMBEDDING_MODEL", "").strip()
+if model and local_encoder(model) is None:
+    st.warning("The local embedding model is unavailable. Keyword and provision search are active.")
+digest = hashlib.sha256(upload.getbuffer()).hexdigest() if upload else None
+context_id = (scope, digest, upload.name if upload else None, model)
+if st.session_state.get("context_id") != context_id:
+    st.session_state.context_id = context_id
+    st.session_state.turns = []
+    st.session_state.pop("upload_index", None)
 
-        dimension = embeddings.shape[1]
-        index = faiss.IndexFlatL2(dimension)
-        index.add(np.array(embeddings))
+index = None
+if scope == "Upload" and upload is None:
+    st.info("Choose a PDF in Sources to start asking questions about it.")
+else:
+    try:
+        if scope == "Upload":
+            if "upload_index" not in st.session_state:
+                passages = read_upload(upload.getvalue(), upload.name)
+                st.session_state.upload_index = SearchIndex(passages, local_encoder(model) if model else None)
+            index = st.session_state.upload_index
+        else:
+            index = public_index(model)
+    except (ImportError, OSError, RuntimeError, ValueError) as error:
+        if scope == "Upload":
+            st.warning(str(error) if isinstance(error, ValueError) else "The PDF could not be indexed.")
+        else:
+            st.error("The legal library could not be loaded. Check data/library.jsonl.")
 
-        st.session_state.index = index
-        st.session_state.text_chunks = chunks
+turns = st.session_state.turns
+for question, reply in turns:
+    with st.chat_message("user"):
+        st.text(question)
+    with st.chat_message("assistant"):
+        render_reply(reply)
 
-    st.success(f"✅ PDF processed successfully! {len(chunks)} chunks created.")
+sample = None
+if not turns and scope != "Upload":
+    st.subheader("Try a question")
+    examples = ["What does Article 21 protect?", "How does BNS section 303 define theft?"]
+    for example, target in zip(examples, ("Constitution", "BNS")):
+        if scope in ("All", target) and st.button(example):
+            sample = example
 
-# CHAT SECTION
-st.markdown("---")
-st.subheader("💬 Ask Questions")
-
-query = st.text_input("Enter your question:")
-
-if query and st.session_state.index is not None:
-
-    with st.spinner("Generating answer..."):
-
-        query_embedding = st.session_state.embed_model.encode([query])
-        distances, indices = st.session_state.index.search(
-            np.array(query_embedding), 3
-        )
-
-        context = ""
-        for i in indices[0]:
-            context += st.session_state.text_chunks[i] + "\n\n"
-
-        # Add conversational memory
-        memory_text = ""
-        for q, a in st.session_state.chat_history:
-            memory_text += f"User: {q}\nAssistant: {a}\n"
-
-        prompt = f"""
-        You are a helpful assistant.
-
-        Previous Conversation:
-        {memory_text}
-
-        Context from PDF:
-        {context}
-
-        Current Question:
-        {query}
-        """
-
-        try:
-            response = model.generate_content(prompt)
-            answer = response.text
-        except Exception as e:
-            answer = f"Error generating response: {e}"
-
-    # Display answer
-    st.markdown("### 🤖 Answer")
-    st.write(answer)
-
-    st.session_state.chat_history.append((query, answer))
-
-# CHAT HISTORY DISPLAY 
-if st.session_state.chat_history:
-    st.markdown("---")
-    st.subheader("🕘 Conversation History")
-
-    for q, a in reversed(st.session_state.chat_history):
-        st.markdown(f"**You:** {q}")
-        st.markdown(f"**Bot:** {a}")
-        st.markdown("---")
+question = st.chat_input("Ask a legal question in English", max_chars=1500, disabled=index is None) or sample
+if question and question.strip() and index is not None:
+    previous_question, previous_reply = turns[-1] if turns else ("", None)
+    query = contextual_question(question, previous_question, previous_reply.sources if previous_reply else ())
+    with st.spinner("Finding supporting passages…"):
+        reply = answer(index, query, scope, api_key() if mode == "Gemini" else None,
+                       use_ollama=(mode == "Ollama (local)"))
+    st.session_state.turns = [*turns[-19:], (question, reply)]
+    st.rerun()
