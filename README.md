@@ -1,6 +1,6 @@
-# Indian Law Desk
+# AI Chatbot for Legal Assistance
 
-A Streamlit chatbot for researching the Constitution of India and the Bharatiya Nyaya Sanhita (BNS). Ask a question in English, inspect the matching passage, and open the government source at the cited page or section. The included library works offline after installation.
+Ask questions in English about the Constitution of India and the Bharatiya Nyaya Sanhita (BNS). This Streamlit chatbot uses retrieval-augmented generation (RAG) to find relevant legal passages and a local model running in Ollama to explain them. Each generated claim includes a citation and a supporting quotation so you can check it against the government source. Once the model is installed, you can use the chatbot offline.
 
 ## Run locally
 
